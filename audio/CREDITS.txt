@@ -1,0 +1,6 @@
+Audio generated with gTTS (Google Translate text-to-speech).
+audio/en/ — en-US, audio/bg/ — bg-BG, audio/ro/ — ro-RO, audio/sr/ — sr-RS,
+audio/hr/ — hr-HR, audio/mk/ — mk-MK, audio/sq/ — sq-AL, audio/tr/ — tr-TR. The voice output is free for
+use in this app. Replace any file with a parent/child recording via
+the in-app parent settings (hold the gear button for 1.5 s) — custom
+recordings stay on the device in IndexedDB, keyed per language.
