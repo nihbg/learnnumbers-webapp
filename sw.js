@@ -1,5 +1,5 @@
 // Cache-first service worker (spec §9): app shell + audio, versioned cache.
-const CACHE = 'counting-game-v3';
+const CACHE = 'counting-game-v4';
 const CORE = [
   './',
   'index.html',
@@ -23,7 +23,16 @@ const AUDIO = ['en', 'bg', 'ro', 'sr', 'hr', 'mk', 'sq', 'tr', 'el', 'he', 'uk']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll([...CORE, ...AUDIO])).then(() => self.skipWaiting()),
+    caches.open(CACHE)
+      // App shell must be complete (atomic); audio is best-effort so one
+      // slow/missing MP3 cannot fail the whole install and leave the app
+      // uncached — uncached fetches would then fall back to device TTS.
+      .then((cache) =>
+        cache.addAll(CORE).then(() =>
+          Promise.allSettled(AUDIO.map((url) => cache.add(url))),
+        ),
+      )
+      .then(() => self.skipWaiting()),
   );
 });
 

@@ -50,8 +50,8 @@ export function createAudioPlayer({ onCaption = () => {} } = {}) {
     if (unlocked) return;
     unlocked = true;
     ensureAudio();
-    audio.muted = true;
-    audio.play().catch(() => {}).finally(() => { audio.muted = muted; });
+    // No play() attempt here: playing with no src leaves the element in an
+    // error state and races the first real play() into an AbortError.
     preload();
   }
 
@@ -77,21 +77,48 @@ export function createAudioPlayer({ onCaption = () => {} } = {}) {
     return fileForKey(key, locale);
   }
 
+  // Play one file on the shared element. Only a genuine load failure
+  // (media 'error' event or NotSupportedError) resolves false, so callers
+  // fall back to TTS. Transient AbortError (play() interrupted by a
+  // load()/src change) is retried once instead — on some Android Chrome
+  // versions this happens routinely and must not trigger the TTS fallback,
+  // whose poor bg/ro voices sound like the wrong language.
   function playFile(src) {
-    return new Promise((resolve) => {
-      const el = ensureAudio();
-      const cleanup = () => {
-        el.removeEventListener('ended', done);
-        el.removeEventListener('error', fail);
-      };
-      const done = () => { cleanup(); resolve(true); };
-      const fail = () => { cleanup(); resolve(false); };
-      el.addEventListener('ended', done);
-      el.addEventListener('error', fail);
-      el.src = src;
-      el.muted = muted;
-      el.play().catch(() => { cleanup(); resolve(false); });
-    });
+    const el = ensureAudio();
+    el.muted = muted;
+    return attempt(1); // initial try + one retry on AbortError
+    function attempt(retriesLeft) {
+      return new Promise((resolve) => {
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          el.removeEventListener('canplay', onCanPlay);
+          el.removeEventListener('ended', onEnded);
+          el.removeEventListener('error', onError);
+        };
+        const finish = (ok) => { if (!settled) { settled = true; cleanup(); resolve(ok); } };
+        const onEnded = () => finish(true);
+        const onError = () => finish(false);
+        const onCanPlay = () => {
+          el.removeEventListener('canplay', onCanPlay);
+          el.play().catch((e) => {
+            if (e && e.name === 'AbortError' && retriesLeft > 0) {
+              // Interrupted by a load()/src change: retry once from scratch.
+              cleanup();
+              attempt(retriesLeft - 1).then(resolve);
+            } else {
+              finish(false);
+            }
+          });
+        };
+        const timer = setTimeout(() => finish(false), 5000);
+        el.addEventListener('canplay', onCanPlay);
+        el.addEventListener('ended', onEnded);
+        el.addEventListener('error', onError);
+        el.src = src;
+        el.load();
+      });
+    }
   }
 
   function speakTTS(text) {
