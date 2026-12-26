@@ -38,7 +38,7 @@ function setup(script = ['ok']) {
   const ttsCalls = [];
   globalThis.speechSynthesis = {
     speak: (u) => { ttsCalls.push(u.text); u.onend?.(); },
-    getVoices: () => [],
+    getVoices: () => [{ lang: 'en-US', name: 'English Voice' }],
   };
   globalThis.window = { speechSynthesis: globalThis.speechSynthesis };
   globalThis.SpeechSynthesisUtterance = class {
@@ -83,6 +83,11 @@ test('media error event falls back to TTS', async () => {
 
 test('Bulgarian and Romanian use their own audio directories and words', async () => {
   const { player, ttsCalls, el } = setup(['not-supported']);
+  globalThis.speechSynthesis.getVoices = () => [
+    { lang: 'en-US', name: 'English Voice' },
+    { lang: 'bg-BG', name: 'Bulgarian Voice' },
+    { lang: 'ro-RO', name: 'Romanian Voice' },
+  ];
   player.setLocale('bg');
   await player.playKey('1');
   assert.deepEqual(ttsCalls, ['едно']);
@@ -99,4 +104,87 @@ test('star/hash presses speak star/hash, not the raw symbols', async () => {
   await player.playKey('#');
   assert.deepEqual(ttsCalls, ['star', 'hash']);
   assert.equal(el().src, 'audio/en/hash.mp3');
+});
+
+test('any transient play failure retries once instead of falling back to TTS', async () => {
+  const { player, ttsCalls, el } = setup(['not-supported', 'ok']);
+  await player.playKey('1');
+  assert.equal(el().playCalls, 2, 'expected one retry');
+  assert.deepEqual(ttsCalls, []);
+});
+
+test('media error on first load retries and can still succeed', async () => {
+  const { player, ttsCalls, el } = setup(['ok']);
+  const origLoad = FakeAudio.prototype.load;
+  let loads = 0;
+  FakeAudio.prototype.load = function () {
+    loads += 1;
+    if (loads === 1) setTimeout(() => this.fire('error'), 0);
+    else setTimeout(() => this.fire('canplay'), 0);
+  };
+  try {
+    await player.playKey('1');
+  } finally {
+    FakeAudio.prototype.load = origLoad;
+  }
+  assert.equal(loads, 2, 'expected a second load attempt');
+  assert.deepEqual(ttsCalls, []);
+});
+
+// --- TTS voice selection ---
+
+function setupTTS({ initialVoices = [], voicesOnChanged = null } = {}) {
+  FakeAudio.instances = [];
+  FakeAudio.nextScript = ['not-supported']; // force TTS fallback on every press
+  globalThis.Audio = FakeAudio;
+  globalThis.SpeechSynthesisUtterance = class {
+    constructor(text) { this.text = text; }
+  };
+  const ttsCalls = [];
+  let voices = initialVoices;
+  let changedListener = null;
+  globalThis.speechSynthesis = {
+    speak: (u) => { ttsCalls.push(u); u.onend?.(); },
+    getVoices: () => voices,
+    addEventListener: (type, fn) => { if (type === 'voiceschanged') changedListener = fn; },
+    removeEventListener: () => { changedListener = null; },
+  };
+  globalThis.window = { speechSynthesis: globalThis.speechSynthesis };
+  const player = createAudioPlayer({});
+  return {
+    player, ttsCalls,
+    deliverVoices: (list) => { voices = list; changedListener?.(); },
+  };
+}
+
+test('TTS waits for voiceschanged when the voice list starts empty', async () => {
+  const { player, ttsCalls, deliverVoices } = setupTTS({ initialVoices: [] });
+  player.setLocale('tr');
+  const pending = player.playKey('1');
+  setTimeout(() => deliverVoices([{ lang: 'tr-TR', name: 'Turkish Voice' }]), 20);
+  await pending;
+  assert.equal(ttsCalls.length, 1);
+  assert.equal(ttsCalls[0].text, 'bir');
+  assert.equal(ttsCalls[0].voice.name, 'Turkish Voice');
+});
+
+test('TTS never speaks with a voice of the wrong language', async () => {
+  const { player, ttsCalls } = setupTTS({
+    initialVoices: [{ lang: 'en-US', name: 'English Voice' }],
+  });
+  player.setLocale('tr');
+  await player.playKey('1');
+  assert.deepEqual(ttsCalls, [], 'caption only: an English voice reading Turkish is worse than silence');
+});
+
+test('TTS picks an exact-language voice over a same-language-prefix one', async () => {
+  const { player, ttsCalls } = setupTTS({
+    initialVoices: [
+      { lang: 'tr', name: 'Generic Turkish' },
+      { lang: 'tr-TR', name: 'Turkish Turkey' },
+    ],
+  });
+  player.setLocale('tr');
+  await player.playKey('1');
+  assert.equal(ttsCalls[0].voice.name, 'Turkish Turkey');
 });

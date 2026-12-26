@@ -77,16 +77,17 @@ export function createAudioPlayer({ onCaption = () => {} } = {}) {
     return fileForKey(key, locale);
   }
 
-  // Play one file on the shared element. Only a genuine load failure
-  // (media 'error' event or NotSupportedError) resolves false, so callers
-  // fall back to TTS. Transient AbortError (play() interrupted by a
-  // load()/src change) is retried once instead — on some Android Chrome
-  // versions this happens routinely and must not trigger the TTS fallback,
-  // whose poor bg/ro voices sound like the wrong language.
+  // Play one file on the shared element. Waits for 'canplay' before
+  // play(), and retries once (150 ms later) on ANY failure — AbortError,
+  // NotAllowedError, media 'error', or canplay timeout. Only after the
+  // retry also fails does it resolve false, so callers fall back to TTS.
+  // Transient failures are routine on older Android Chrome; giving up on
+  // the first one made the device TTS voice (often English reading
+  // Turkish/Bulgarian text) sound like the wrong language.
   function playFile(src) {
     const el = ensureAudio();
     el.muted = muted;
-    return attempt(1); // initial try + one retry on AbortError
+    return attempt(1); // initial try + one retry on any failure
     function attempt(retriesLeft) {
       return new Promise((resolve) => {
         let settled = false;
@@ -97,21 +98,23 @@ export function createAudioPlayer({ onCaption = () => {} } = {}) {
           el.removeEventListener('error', onError);
         };
         const finish = (ok) => { if (!settled) { settled = true; cleanup(); resolve(ok); } };
+        const fail = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (retriesLeft > 0) {
+            setTimeout(() => attempt(retriesLeft - 1).then(resolve), 150);
+          } else {
+            resolve(false);
+          }
+        };
         const onEnded = () => finish(true);
-        const onError = () => finish(false);
+        const onError = () => fail();
         const onCanPlay = () => {
           el.removeEventListener('canplay', onCanPlay);
-          el.play().catch((e) => {
-            if (e && e.name === 'AbortError' && retriesLeft > 0) {
-              // Interrupted by a load()/src change: retry once from scratch.
-              cleanup();
-              attempt(retriesLeft - 1).then(resolve);
-            } else {
-              finish(false);
-            }
-          });
+          el.play().catch(() => fail());
         };
-        const timer = setTimeout(() => finish(false), 5000);
+        const timer = setTimeout(() => fail(), 5000);
         el.addEventListener('canplay', onCanPlay);
         el.addEventListener('ended', onEnded);
         el.addEventListener('error', onError);
@@ -121,20 +124,48 @@ export function createAudioPlayer({ onCaption = () => {} } = {}) {
     }
   }
 
-  function speakTTS(text) {
+  // getVoices() is commonly empty until voices load asynchronously on
+  // Android Chrome. Wait (up to 1 s) for 'voiceschanged' instead of
+  // speaking immediately with no voice selected.
+  function getVoicesAsync() {
+    const initial = speechSynthesis.getVoices();
+    if (initial.length) return Promise.resolve(initial);
     return new Promise((resolve) => {
-      if (!('speechSynthesis' in window)) { resolve(false); return; }
+      const timer = setTimeout(() => {
+        speechSynthesis.removeEventListener?.('voiceschanged', onChanged);
+        resolve(speechSynthesis.getVoices());
+      }, 1000);
+      const onChanged = () => {
+        clearTimeout(timer);
+        resolve(speechSynthesis.getVoices());
+      };
+      speechSynthesis.addEventListener?.('voiceschanged', onChanged);
+    });
+  }
+
+  // Exact locale (tr-TR) first, then any voice of the same language.
+  // Returns null when no voice matches — callers must NOT speak then:
+  // an English voice reading Turkish text sounds like the wrong language.
+  function pickVoice(voices, loc) {
+    const exact = voices.find((v) => v.lang.toLowerCase() === loc.ttsLang.toLowerCase());
+    if (exact) return exact;
+    const sameLang = voices.filter((v) => v.lang.toLowerCase().startsWith(loc.code + '-'));
+    return sameLang.find((v) => /child|female|zira|samantha/i.test(v.name)) ?? sameLang[0] ?? null;
+  }
+
+  async function speakTTS(text) {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+      return false;
+    }
+    const loc = getLocale(locale);
+    const voice = pickVoice(await getVoicesAsync(), loc);
+    if (!voice) return false; // caption only — never a wrong-language voice
+    return new Promise((resolve) => {
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = getLocale(locale).ttsLang;
+      utterance.lang = loc.ttsLang;
       utterance.rate = 0.9;
       utterance.pitch = 1.1;
-      const voices = speechSynthesis.getVoices();
-      const prefix = getLocale(locale).code;
-      const preferred = voices.find(
-        (v) => v.lang.toLowerCase().startsWith(prefix) &&
-          /child|female|zira|samantha/i.test(v.name),
-      ) ?? voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
-      if (preferred) utterance.voice = preferred;
+      utterance.voice = voice;
       utterance.onend = () => resolve(true);
       utterance.onerror = () => resolve(false);
       speechSynthesis.speak(utterance);
