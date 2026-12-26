@@ -46,6 +46,19 @@ test('new language words spot-check', () => {
   assert.equal(LOCALES.uk.ttsLang, 'uk-UA');
 });
 
+test('every supported locale is complete (words, praise, UI)', () => {
+  const en = LOCALES.en;
+  for (const code of SUPPORTED_LOCALES) {
+    const loc = LOCALES[code];
+    assert.deepEqual(Object.keys(loc.words).sort(), Object.keys(en.words).sort(), `${code} words`);
+    assert.deepEqual(Object.keys(loc.praise).sort(), Object.keys(en.praise).sort(), `${code} praise`);
+    assert.deepEqual(Object.keys(loc.ui).sort(), Object.keys(en.ui).sort(), `${code} ui`);
+    for (const value of Object.values(loc.words)) assert.ok(value, `${code} has an empty word`);
+    for (const value of Object.values(loc.praise)) assert.ok(value, `${code} has an empty praise line`);
+    assert.ok(loc.ttsLang, `${code} has no ttsLang`);
+  }
+});
+
 test('unknown locale falls back to English', () => {
   assert.equal(getLocale('fr').code, 'en');
   assert.equal(getLocale('bg').code, 'bg');
